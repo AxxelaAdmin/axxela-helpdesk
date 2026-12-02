@@ -126,6 +126,7 @@ main{padding:28px 34px 60px;min-width:0}
 .box2.res{border-color:var(--closed);background:color-mix(in srgb,var(--closed) 8%,transparent)}
 .box2 h4{margin:0 0 6px;font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
 .act{border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:22px}
+.assign{display:flex;gap:8px;margin-top:10px}.assign select{flex:1;border:1px solid var(--line);background:var(--surface);border-radius:10px;padding:9px 10px;outline:none}.hint{margin-top:10px;font-size:13px;color:var(--muted)}
 .act textarea{width:100%;min-height:68px;border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--surface);resize:vertical;outline:none;margin-bottom:10px}
 .act .btns{display:flex;gap:8px;flex-wrap:wrap}
 .tl{list-style:none;margin:0;padding:0 0 0 18px;border-left:2px solid var(--line)}
@@ -309,8 +310,8 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const S = { token: null, user: null, tickets: [], scope: 'all', status: 'any', q: '', openId: null, cc: [], loaded: false, timer: null };
 const STATUSES = ['Open', 'Acknowledged', 'In Progress', 'Reopened', 'Closed'];
 const SCLASS = { 'Open': 's-open', 'Acknowledged': 's-ack', 'In Progress': 's-prog', 'Reopened': 's-reopen', 'Closed': 's-closed' };
-const ACTION_LABEL = { CREATED: 'Ticket raised', ACKNOWLEDGED: 'Acknowledged (OK)', IN_PROGRESS: 'Marked in progress', CLOSED: 'Resolved and closed', REOPENED: 'Reopened', COMMENT: 'Comment', EMAIL_FAILED: 'Email could not be sent' };
-const ACTION_COLOR = { CREATED: 'var(--open)', ACKNOWLEDGED: 'var(--ack)', IN_PROGRESS: 'var(--prog)', CLOSED: 'var(--closed)', REOPENED: 'var(--reopen)', COMMENT: 'var(--muted)', EMAIL_FAILED: 'var(--reopen)' };
+const ACTION_LABEL = { CREATED: 'Ticket raised', ACKNOWLEDGED: 'Acknowledged (OK)', IN_PROGRESS: 'Marked in progress', CLOSED: 'Resolved and closed', REOPENED: 'Reopened', REASSIGNED: 'Assigned to someone else', COMMENT: 'Comment', EMAIL_FAILED: 'Email could not be sent' };
+const ACTION_COLOR = { CREATED: 'var(--open)', ACKNOWLEDGED: 'var(--ack)', IN_PROGRESS: 'var(--prog)', CLOSED: 'var(--closed)', REOPENED: 'var(--reopen)', REASSIGNED: 'var(--ack)', COMMENT: 'var(--muted)', EMAIL_FAILED: 'var(--reopen)' };
 const EMAIL_RE = new RegExp('^[^\\s@,;]+@' + CONFIG.DOMAIN.replace(/\./g, '\\.') + '$', 'i');
 
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -389,7 +390,7 @@ async function boot() {
 async function refresh(silent) {
   try {
     const r = await api('list');
-    S.tickets = r.tickets; S.loaded = true;
+    S.tickets = r.tickets; S.admin = !!r.admin; S.loaded = true;
     render();
     if (S.openId && silent !== true) { /* drawer refreshed on action */ }
   } catch (e) { if (!silent) { $('#list').innerHTML = '<div class="empty"><b>Could not load tickets</b>' + esc(e.message) + '</div>'; } }
@@ -463,11 +464,17 @@ function upsert(t) {
 function chipEm(e) { return '<span class="em' + (e === S.user.email ? ' me' : '') + '">' + esc(e === S.user.email ? e + ' (you)' : e) + '</span>'; }
 function drawTicket(t, activity) {
   const m = mine(t);
-  const canAck = m.assignee && ['Open', 'Reopened'].includes(t.status);
-  const canProg = m.assignee && ['Open', 'Reopened', 'Acknowledged'].includes(t.status);
-  const canClose = m.assignee && t.status !== 'Closed';
-  const canReopen = m.raiser && t.status === 'Closed';
   const btn = (cls, act, label) => '<button class="btn ' + cls + '" data-act="' + act + '">' + label + '</button>';
+  const adm = !!S.admin;
+  const canAck = adm && ['Open', 'Reopened'].includes(t.status);
+  const canProg = adm && ['Open', 'Reopened', 'Acknowledged'].includes(t.status);
+  const canClose = adm && t.status !== 'Closed';
+  const canReopen = adm && t.status === 'Closed';
+  const canAssign = adm && t.status !== 'Closed';
+  const assignHtml = canAssign ? '<div class="assign"><select id="assignTo" aria-label="Assign to">' +
+    CONFIG.TO_LIST.filter(e => e !== t.to && e !== t.raisedBy).map(e => '<option value="' + esc(e) + '">' + esc(nameOf(e)) + ' (' + esc(e) + ')</option>').join('') +
+    '</select>' + btn('', 'reassign', 'Assign') + '</div>' : '';
+  const hint = adm ? '' : '<div class="hint">Only the admin (IT Kolkata) can acknowledge, assign, close or reopen. Reply here with a comment, for example your approval.</div>';
   $('#drawer').innerHTML =
     '<div class="dr-head"><span class="mono">' + esc(t.id) + '</span><span class="pill ' + SCLASS[t.status] + '">' + esc(t.status) + '</span>' +
     (t.reopenCount ? '<span class="rb">Reopened ' + t.reopenCount + 'x</span>' : '') + '<button class="x" data-close aria-label="Close">&times;</button></div>' +
@@ -478,10 +485,10 @@ function drawTicket(t, activity) {
     (t.ackAt ? '<span>Acknowledged <b>' + fmt(t.ackAt) + '</b></span>' : '') + (t.closedAt ? '<span>Closed <b>' + fmt(t.closedAt) + '</b></span>' : '') + '</div>' +
     '<div class="box2"><h4>Description</h4>' + esc(t.description) + '</div>' +
     (t.status === 'Closed' && t.resolution ? '<div class="box2 res"><h4>Resolution</h4>' + esc(t.resolution) + '</div>' : '') +
-    '<div class="act"><textarea id="note" placeholder="' + (canClose ? 'Resolution note (shown to everyone when you close)' : canReopen ? 'Why are you reopening this? (required)' : 'Write a comment') + '"></textarea>' +
+    '<div class="act"><textarea id="note" placeholder="' + (canClose ? 'Resolution note (shown to everyone when you close)' : canReopen ? 'Why are you reopening this? (required)' : adm ? 'Note (optional for Assign)' : 'Write a comment or reply (everyone on this ticket gets an email)') + '"></textarea>' +
     '<div class="btns">' + (canAck ? btn('dark', 'ack', 'Acknowledge (OK)') : '') + (canProg ? btn('', 'progress', 'Start work') : '') +
     (canClose ? btn('pri', 'close', 'Resolve and close') : '') + (canReopen ? btn('danger', 'reopen', 'Reopen') : '') +
-    btn('', 'comment', 'Comment') + '</div><div class="err" id="actErr" hidden></div></div>' +
+ btn('', 'comment', 'Comment') + '</div>' + assignHtml + hint + '<div class="err" id="actErr" hidden></div></div>' +
     '<div class="h3">Timeline</div><ol class="tl">' + activity.map(a =>
       '<li style="--c:' + (ACTION_COLOR[a.action] || 'var(--muted)') + '"><div class="a">' + esc(ACTION_LABEL[a.action] || a.action) + '</div>' +
       '<div class="w">' + esc(a.by) + ' &middot; ' + fmt(a.at) + '</div>' + (a.note ? '<div class="n">' + esc(a.note) + '</div>' : '') + '</li>').join('') + '</ol></div>';
@@ -497,8 +504,8 @@ async function act(action) {
   if ((action === 'reopen' || action === 'comment') && !note) { err.hidden = false; err.textContent = action === 'reopen' ? 'Please add a reason for reopening.' : 'Write a comment first.'; return; }
   const btns = $$('.act .btn'); btns.forEach(b => b.disabled = true);
   try {
-    await api(action, { id: S.openId, note });
-    toast({ ack: 'Acknowledged. The requester has been emailed.', progress: 'Marked in progress.', close: 'Ticket closed. Requester and CC have been emailed.', reopen: 'Ticket reopened. The assignee has been emailed.', comment: 'Comment sent.' }[action]);
+    await api(action, { id: S.openId, note, to: action === 'reassign' ? $('#assignTo').value : undefined });
+    toast({ ack: 'Acknowledged. The requester has been emailed.', progress: 'Marked in progress.', close: 'Ticket closed. Requester and CC have been emailed.', reopen: 'Ticket reopened. The assignee has been emailed.', comment: 'Comment sent. Everyone else on the ticket has been emailed.', reassign: 'Assigned. The new person has been emailed.' }[action]);
     await openTicket(S.openId);
   } catch (e) { err.hidden = false; err.textContent = e.message; btns.forEach(b => b.disabled = false); }
 }
